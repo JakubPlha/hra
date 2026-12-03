@@ -1,9 +1,17 @@
 class_name Crate
 extends Interactable
-## Bedna, kterou hráč otevře klávesou E. Spustí ruletu se zbraněmi (jako v Counter-Strike).
+## Náhodně vygenerovaná bedna v místnosti. Každá má kategorii a vzácnost.
+## Otevřeš ji klávesou E za zlato – roztočí se ruleta s předměty z bedny.
 
-var opened: bool = false
-var pool_tier: int = 0
+const TEXTURES := {
+	0: preload("res://assets/generated/crate_common.png"),
+	1: preload("res://assets/generated/crate_rare.png"),
+	2: preload("res://assets/generated/crate_epic.png"),
+	3: preload("res://assets/generated/crate_legendary.png"),
+}
+
+var category: String = "gun"
+var rarity: int = 0
 
 var _t: float = 0.0
 
@@ -11,24 +19,32 @@ var _t: float = 0.0
 func _ready() -> void:
 	super._ready()
 	z_index = 1
+	var spr := Sprite2D.new()
+	spr.texture = TEXTURES[clampi(rarity, 0, 3)]
+	spr.scale = Vector2(0.55, 0.55)
+	add_child(spr)
 
 
 func can_interact() -> bool:
-	return not opened
+	return true
+
+
+func category_name() -> String:
+	return String(LootDB.CATEGORY_NAMES.get(category, category))
+
+
+func price() -> int:
+	return LootDB.price(rarity)
 
 
 func get_prompt() -> String:
-	return "Otevřít bednu"
+	return "Otevřít: %s %s  (%d zlata)" % [LootDB.rarity_name(rarity), category_name(), price()]
 
 
 func interact(_player: Node2D) -> void:
-	if opened:
-		return
-	opened = true
 	var game := get_tree().current_scene
-	if game != null and game.has_method("open_case"):
-		game.call("open_case", pool_tier)
-	queue_redraw()
+	if game != null and game.has_method("try_open_crate"):
+		game.call("try_open_crate", self)
 
 
 func _process(delta: float) -> void:
@@ -37,14 +53,31 @@ func _process(delta: float) -> void:
 
 
 func _draw() -> void:
-	var w := 48.0
-	var h := 36.0
-	var body := Color(0.45, 0.30, 0.14) if not opened else Color(0.28, 0.20, 0.11)
-	var edge := Color(0.18, 0.11, 0.05)
-	draw_rect(Rect2(-w * 0.5, -h * 0.5, w, h), body)
-	draw_rect(Rect2(-w * 0.5, -h * 0.5, w, h), edge, false, 3.0)
-	draw_line(Vector2(-w * 0.5, 0), Vector2(w * 0.5, 0), edge, 3.0)
-	draw_line(Vector2(0, -h * 0.5), Vector2(0, h * 0.5), edge, 2.0)
-	if not opened:
-		var glow: float = 0.4 + 0.6 * (0.5 + 0.5 * sin(_t * 4.0))
-		draw_circle(Vector2(0, -h * 0.5 - 14), 5.0, Color(1.0, 0.9, 0.3, glow))
+	var col: Color = LootDB.rarity_color(rarity)
+	var pulse: float = 0.5 + 0.5 * sin(_t * 3.0)
+	draw_circle(Vector2.ZERO, 34.0, Color(col.r, col.g, col.b, 0.10 + 0.10 * pulse))
+	_draw_category_icon(Vector2(0, -40.0), col)
+
+
+func _draw_category_icon(c: Vector2, col: Color) -> void:
+	var dark := Color(0, 0, 0, 0.75)
+	match category:
+		"melee":
+			draw_line(c + Vector2(0, 12), c + Vector2(0, -12), dark, 8.0)
+			draw_line(c + Vector2(0, 12), c + Vector2(0, -12), col, 5.0)
+			draw_line(c + Vector2(-9, 6), c + Vector2(9, 6), dark, 7.0)
+			draw_line(c + Vector2(-9, 6), c + Vector2(9, 6), col, 4.0)
+		"gun":
+			draw_rect(Rect2(c + Vector2(-12, -3), Vector2(24, 7)), dark)
+			draw_rect(Rect2(c + Vector2(-11, -2), Vector2(22, 5)), col)
+			draw_rect(Rect2(c + Vector2(-6, 3), Vector2(6, 8)), col)
+		_:
+			var pts := PackedVector2Array([
+				c + Vector2(0, -14), c + Vector2(12, -8), c + Vector2(9, 10),
+				c + Vector2(0, 15), c + Vector2(-9, 10), c + Vector2(-12, -8),
+			])
+			draw_colored_polygon(pts, dark)
+			var inner := PackedVector2Array()
+			for p in pts:
+				inner.append(c + (p - c) * 0.70)
+			draw_colored_polygon(inner, col)

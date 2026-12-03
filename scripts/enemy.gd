@@ -9,9 +9,10 @@ const SPEED := 178.0
 const ACCEL := 1500.0
 const ATTACK_RANGE := 42.0
 const ATTACK_COOLDOWN := 0.9
+const ATTACK_DAMAGE := 18
 const BASE_HP := 60.0
 const TIER_HP_STEP := 60.0
-const DROP_CHANCE := 0.07
+const GOLD_DROP := 5
 
 var tier: int = 0
 var room_index: int = 0
@@ -92,7 +93,7 @@ func _physics_process(delta: float) -> void:
 	if dist <= ATTACK_RANGE + 10.0 and _attack_cd <= 0.0:
 		_attack_cd = ATTACK_COOLDOWN
 		if _player.has_method("take_damage"):
-			_player.call("take_damage", 1)
+			_player.call("take_damage", ATTACK_DAMAGE)
 		_lunge()
 
 	_update_bar()
@@ -134,14 +135,11 @@ func _die(dir: Vector2) -> void:
 	get_tree().current_scene.add_child(blood)
 	blood.global_position = global_position
 
-	# Vzácný drop zbraně.
-	if randf() < DROP_CHANCE:
-		var rng := RandomNumberGenerator.new()
-		rng.randomize()
-		var pk := Pickup.new()
-		pk.weapon_id = WeaponDB.random_pickup_for_tier(tier, rng)
-		get_tree().current_scene.add_child(pk)
-		pk.global_position = global_position
+	# Každý nepřítel dropne 5 zlata (5 mincí po 1).
+	for i in range(GOLD_DROP):
+		var coin := Coin.new()
+		get_tree().current_scene.add_child(coin)
+		coin.global_position = global_position
 
 	var tw := create_tween()
 	tw.set_parallel(true)

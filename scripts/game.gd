@@ -1,6 +1,6 @@
 extends Node2D
-## Hlavní správa hry: budova s místnostmi. Každá místnost má jednoho NPC (jednorázový úkol),
-## nepřátele s víc HP, bednu a jedny dveře dál (otevřou se po vyčištění). XP, levely a perky.
+## Hlavní správa hry: budova s místnostmi, NPC úkoly, zlato, obchod s bednami,
+## inventář (Tab), XP/levely a perky.
 
 const WALL_TEX := preload("res://assets/generated/wall_neon.png")
 const ENEMY_SCENE := preload("res://scenes/enemy.tscn")
@@ -16,9 +16,16 @@ const TOTAL_H := SIDE * 2.0 + ROOM_H
 
 const SPAWN_POINT := Vector2(300, 510)
 const ROOM_ENEMY_COUNT := [3, 5, 8, 12, 16]
-## Odměna z úkolu. "" = jen XP (platí od 4. questu dál).
 const ROOM_REWARD := ["pistol", "smg", "shotgun", "", ""]
 const ROOM_XP_BONUS := [60, 100, 150, 220, 320]
+## Váhy vzácnosti beden: common, rare, epic, legendary.
+const CRATE_RARITY_WEIGHTS := [45, 32, 18, 5]
+## Možná umístění beden v místnosti (relativně k rohu místnosti).
+const CRATE_SLOTS := [
+	Vector2(550, 150),
+	Vector2(550, 780),
+	Vector2(180, 700),
+]
 
 var _shake: float = 0.0
 var _game_over: bool = false
@@ -39,11 +46,14 @@ var _perk_showing: bool = false
 
 var _case_ui: CaseUI
 var _perk_ui: PerkUI
+var _inv_ui: InventoryUI
 
 var _health_label: Label
 var _weapon_label: Label
+var _ammo_label: Label
 var _enemy_label: Label
 var _room_label: Label
+var _gold_label: Label
 var _quest_label: Label
 var _prompt_label: Label
 var _toast_label: Label
@@ -55,6 +65,7 @@ const XP_BAR_W := 300.0
 
 
 func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
 	_rng.randomize()
 	get_window().min_size = Vector2i(640, 360)
 	_build_hud()
@@ -62,9 +73,14 @@ func _ready() -> void:
 	_case_ui = CaseUI.new()
 	add_child(_case_ui)
 	_case_ui.finished.connect(_on_case_finished)
+
 	_perk_ui = PerkUI.new()
 	add_child(_perk_ui)
 	_perk_ui.chosen.connect(_on_perk_chosen)
+
+	_inv_ui = InventoryUI.new()
+	add_child(_inv_ui)
+	_inv_ui.player = _player
 
 	_build_building()
 
@@ -74,9 +90,14 @@ func _ready() -> void:
 	_player.interact_prompt_changed.connect(_on_prompt_changed)
 	_player.xp_changed.connect(_on_xp_changed)
 	_player.leveled_up.connect(_on_leveled_up)
+	_player.gold_changed.connect(_on_gold_changed)
+	_player.ammo_changed.connect(_on_ammo_changed)
+	_player.inv_changed.connect(_on_inv_changed)
 
-	_on_health_changed(_player.health, _player.max_health)
+	_on_health_changed(_player.health, _player.max_health())
 	_on_weapon_changed(_player.current_weapon)
+	_on_ammo_changed()
+	_on_gold_changed(_player.gold)
 	_on_xp_changed(_player.xp, _player.xp_to_next(), _player.level)
 	_update_enemy_label()
 	_update_quest_label()
@@ -100,6 +121,7 @@ func _process(delta: float) -> void:
 			tw.tween_property(_toast_label, "modulate:a", 0.0, 0.5)
 
 	_update_quest_label()
+	_handle_toggle_keys()
 
 	if _game_over and Input.is_physical_key_pressed(KEY_R):
 		get_tree().reload_current_scene()
@@ -107,6 +129,79 @@ func _process(delta: float) -> void:
 
 func add_shake(amount: float) -> void:
 	_shake = maxf(_shake, amount)
+
+
+# ---------------------------------------------------------------------------
+# Overlay (obchod / inventář) a klávesy
+# ---------------------------------------------------------------------------
+
+func _handle_toggle_keys() -> void:
+	if _game_over or _case_busy or _perk_showing:
+		return
+	if Input.is_action_just_pressed("inventory"):
+		if _inv_ui.visible:
+			_close_overlays()
+		else:
+			_close_overlays()
+			_inv_ui.open(_player)
+			get_tree().paused = true
+	elif Input.is_action_just_pressed("ui_cancel"):
+		_close_overlays()
+
+
+func _close_overlays() -> void:
+	_inv_ui.close()
+	get_tree().paused = false
+
+
+## Otevře konkrétní bednu, u které hráč stojí (volá bedna klávesou E).
+func try_open_crate(crate: Crate) -> void:
+	if _case_busy or _game_over:
+		return
+	var price: int = crate.price()
+	if _player.gold < price:
+		show_toast("Nemáš dost zlata: potřebuješ %d (máš %d)" % [price, _player.gold], Color(1.0, 0.5, 0.4))
+		return
+	_player.spend_gold(price)
+	var cat: String = crate.category
+	var rar: int = crate.rarity
+	crate.queue_free()
+	_case_busy = true
+	get_tree().paused = true
+	_case_ui.open(LootDB.display_pool(cat), LootDB.roll(cat, rar, _rng))
+
+
+func _on_case_finished(winner: Dictionary) -> void:
+	get_tree().paused = false
+	_case_busy = false
+	_award(winner)
+
+
+func _award(desc: Dictionary) -> void:
+	if String(desc.get("kind", "")) == "armor":
+		var slot: String = String(desc["slot"])
+		var rarity: int = int(desc["rarity"])
+		_player.equip_armor(slot, rarity)
+		show_toast("Brnění: %s" % LootDB.armor_name(slot, rarity), LootDB.rarity_color(rarity))
+		return
+
+	var id: String = String(desc["id"])
+	if _player.owns_weapon(id):
+		if WeaponDB.is_gun(id):
+			var at := WeaponDB.ammo_type_of(id)
+			_player.add_ammo(at, LootDB.AMMO_ON_DUPLICATE)
+			show_toast("%s už máš → +%d %s" % [WeaponDB.name_of(id), LootDB.AMMO_ON_DUPLICATE, WeaponDB.ammo_name(at)], WeaponDB.color_of(id))
+		else:
+			_player.add_gold(LootDB.MELEE_DUPLICATE_GOLD)
+			show_toast("%s už máš → +%d zlata" % [WeaponDB.name_of(id), LootDB.MELEE_DUPLICATE_GOLD], WeaponDB.color_of(id))
+		return
+
+	if not _player.give_weapon(id):
+		show_toast("Inventář je plný, %s se nevešlo!" % WeaponDB.name_of(id), Color(1.0, 0.5, 0.4))
+		return
+	show_toast("Zbraň: %s" % WeaponDB.name_of(id), WeaponDB.color_of(id))
+	if WeaponDB.is_gun(id):
+		_player.add_ammo(WeaponDB.ammo_type_of(id), LootDB.START_AMMO_ON_NEW_GUN)
 
 
 # ---------------------------------------------------------------------------
@@ -118,7 +213,6 @@ func _room_rect(i: int) -> Rect2:
 
 
 func _build_building() -> void:
-	# Obvod.
 	_make_wall(Rect2(0, 0, TOTAL_W, SIDE))
 	_make_wall(Rect2(0, TOTAL_H - SIDE, TOTAL_W, SIDE))
 	_make_wall(Rect2(0, 0, SIDE, TOTAL_H))
@@ -130,17 +224,15 @@ func _build_building() -> void:
 		var r := _room_rect(i)
 		var rx := r.position.x
 
-		# Sloupky na okrajích místnosti.
 		_make_wall(Rect2(rx + 80.0, SIDE + 70.0, 120.0, 120.0))
 		_make_wall(Rect2(rx + ROOM_W - 200.0, SIDE + 70.0, 120.0, 120.0))
 
-		# Stěna mezi místnostmi + dveře (kromě poslední místnosti).
 		var door: Node = null
 		if i < ROOM_COUNT - 1:
 			var xb: float = rx + ROOM_W
 			_make_wall(Rect2(xb, 0, SIDE, cy - DOOR_H * 0.5))
 			_make_wall(Rect2(xb, cy + DOOR_H * 0.5, SIDE, TOTAL_H - (cy + DOOR_H * 0.5)))
-			door = _make_door(Rect2(xb, cy - DOOR_H * 0.5, SIDE, DOOR_H), i)
+			door = _make_door(Rect2(xb, cy - DOOR_H * 0.5, SIDE, DOOR_H))
 
 		var room := {
 			"index": i, "rect": r, "npc": null, "door": door,
@@ -150,7 +242,7 @@ func _build_building() -> void:
 		_rooms.append(room)
 
 		_spawn_npc(room)
-		_spawn_crate(room)
+		_spawn_crates(room)
 		_spawn_room_enemies(room)
 
 
@@ -181,7 +273,7 @@ func _make_wall(rect: Rect2) -> void:
 	_walls_root.add_child(body)
 
 
-func _make_door(rect: Rect2, _room_index: int) -> Node:
+func _make_door(rect: Rect2) -> Node:
 	var body := StaticBody2D.new()
 	body.add_to_group("walls")
 	body.collision_layer = 1
@@ -216,11 +308,31 @@ func _spawn_npc(room: Dictionary) -> void:
 	room.npc = npc
 
 
-func _spawn_crate(room: Dictionary) -> void:
-	var crate := Crate.new()
-	crate.pool_tier = room.index
-	add_child(crate)
-	crate.global_position = Vector2(room.rect.position.x + ROOM_W * 0.5, SIDE + ROOM_H - 120.0)
+## Náhodně vygeneruje bedny v místnosti – každá má náhodnou kategorii a vzácnost.
+func _spawn_crates(room: Dictionary) -> void:
+	var rx: float = room.rect.position.x
+	var slots: Array = CRATE_SLOTS.duplicate()
+	slots.shuffle()
+	var n: int = _rng.randi_range(2, 3)
+	for i in range(n):
+		var crate := Crate.new()
+		crate.category = String(LootDB.CATEGORIES[_rng.randi_range(0, LootDB.CATEGORIES.size() - 1)])
+		crate.rarity = _roll_crate_rarity()
+		add_child(crate)
+		crate.global_position = Vector2(rx, SIDE) + slots[i]
+
+
+func _roll_crate_rarity() -> int:
+	var total := 0
+	for w in CRATE_RARITY_WEIGHTS:
+		total += int(w)
+	var r := _rng.randi_range(1, total)
+	var acc := 0
+	for i in range(CRATE_RARITY_WEIGHTS.size()):
+		acc += int(CRATE_RARITY_WEIGHTS[i])
+		if r <= acc:
+			return i
+	return 0
 
 
 func _spawn_room_enemies(room: Dictionary) -> void:
@@ -291,9 +403,11 @@ func _complete_room(room: Dictionary) -> void:
 	var reward: String = ROOM_REWARD[idx]
 	if reward != "":
 		_player.give_weapon(reward)
-		show_toast("Místnost %d vyčištěna!  Odměna: %s  →  dveře se otevřely" % [idx + 1, WeaponDB.name_of(reward)], Color(0.5, 1.0, 0.6))
+		if WeaponDB.is_gun(reward):
+			_player.add_ammo(WeaponDB.ammo_type_of(reward), LootDB.START_AMMO_ON_NEW_GUN)
+		show_toast("Místnost %d vyčištěna!  Odměna: %s  ->  dveře se otevřely" % [idx + 1, WeaponDB.name_of(reward)], Color(0.5, 1.0, 0.6))
 	else:
-		show_toast("Místnost %d vyčištěna!  Odměna: %d XP  →  dveře se otevřely" % [idx + 1, ROOM_XP_BONUS[idx]], Color(0.5, 1.0, 0.6))
+		show_toast("Místnost %d vyčištěna!  Odměna: %d XP  ->  dveře se otevřely" % [idx + 1, ROOM_XP_BONUS[idx]], Color(0.5, 1.0, 0.6))
 	_update_quest_label()
 
 
@@ -328,11 +442,25 @@ func _on_player_died() -> void:
 
 
 func _on_health_changed(health: int, max_health: int) -> void:
-	_health_label.text = "ŽIVOTY: %d/%d" % [health, max_health]
+	_health_label.text = "ZDRAVÍ: %d/%d" % [health, max_health]
 
 
 func _on_weapon_changed(_index: int) -> void:
 	_weapon_label.text = _player.get_slots_string()
+	_on_ammo_changed()
+
+
+func _on_ammo_changed() -> void:
+	_ammo_label.text = "NÁBOJE: " + _player.current_ammo_string()
+
+
+func _on_gold_changed(gold: int) -> void:
+	_gold_label.text = "ZLATO: %d" % gold
+
+
+func _on_inv_changed() -> void:
+	if _inv_ui != null and _inv_ui.visible:
+		_inv_ui.refresh()
 
 
 func _on_prompt_changed(text: String) -> void:
@@ -367,27 +495,6 @@ func _on_perk_chosen(id: String) -> void:
 	else:
 		_perk_showing = false
 		get_tree().paused = false
-
-
-# ---------------------------------------------------------------------------
-# Bedny (ruleta jako v CS)
-# ---------------------------------------------------------------------------
-
-func open_case(tier: int) -> void:
-	if _case_busy or _game_over:
-		return
-	_case_busy = true
-	var pool: Array = WeaponDB.case_pool(tier)
-	var winner: String = WeaponDB.weighted_winner(pool, _rng)
-	get_tree().paused = true
-	_case_ui.open(pool, winner)
-
-
-func _on_case_finished(weapon_id: String) -> void:
-	get_tree().paused = false
-	_case_busy = false
-	_player.give_weapon(weapon_id)
-	show_toast("Z bedny: " + WeaponDB.name_of(weapon_id), WeaponDB.color_of(weapon_id))
 
 
 # ---------------------------------------------------------------------------
@@ -438,30 +545,37 @@ func _build_hud() -> void:
 
 	_weapon_label = _make_label(root, HORIZONTAL_ALIGNMENT_LEFT, 20)
 	_weapon_label.offset_left = 22.0
-	_weapon_label.offset_top = 48.0
-	_weapon_label.offset_right = 1000.0
-	_weapon_label.offset_bottom = 78.0
+	_weapon_label.offset_top = 46.0
+	_weapon_label.offset_right = 1060.0
+	_weapon_label.offset_bottom = 74.0
+
+	_ammo_label = _make_label(root, HORIZONTAL_ALIGNMENT_LEFT, 20)
+	_ammo_label.offset_left = 22.0
+	_ammo_label.offset_top = 74.0
+	_ammo_label.offset_right = 700.0
+	_ammo_label.offset_bottom = 102.0
+	_ammo_label.add_theme_color_override("font_color", Color(0.85, 0.92, 1.0))
 
 	_xp_fill = ColorRect.new()
 	_xp_fill.color = Color(0.4, 0.7, 1.0)
-	_xp_fill.position = Vector2(24, 88)
+	_xp_fill.position = Vector2(24, 112)
 	_xp_fill.size = Vector2(0, 12)
+	_xp_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(_xp_fill)
 
 	var xp_bg := ColorRect.new()
 	xp_bg.color = Color(0, 0, 0, 0.6)
-	xp_bg.position = Vector2(22, 86)
+	xp_bg.position = Vector2(22, 110)
 	xp_bg.size = Vector2(XP_BAR_W + 4.0, 16.0)
 	xp_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(xp_bg)
-	# přesun popředí
 	root.move_child(_xp_fill, root.get_child_count() - 1)
 
 	_level_label = _make_label(root, HORIZONTAL_ALIGNMENT_LEFT, 18)
 	_level_label.offset_left = 22.0
-	_level_label.offset_top = 106.0
+	_level_label.offset_top = 130.0
 	_level_label.offset_right = 560.0
-	_level_label.offset_bottom = 134.0
+	_level_label.offset_bottom = 158.0
 
 	_room_label = _make_label(root, HORIZONTAL_ALIGNMENT_RIGHT, 24)
 	_room_label.anchor_left = 1.0
@@ -477,33 +591,42 @@ func _build_hud() -> void:
 	_enemy_label.offset_left = -400.0
 	_enemy_label.offset_top = 46.0
 	_enemy_label.offset_right = -22.0
-	_enemy_label.offset_bottom = 76.0
+	_enemy_label.offset_bottom = 74.0
+
+	_gold_label = _make_label(root, HORIZONTAL_ALIGNMENT_RIGHT, 22)
+	_gold_label.anchor_left = 1.0
+	_gold_label.anchor_right = 1.0
+	_gold_label.offset_left = -400.0
+	_gold_label.offset_top = 74.0
+	_gold_label.offset_right = -22.0
+	_gold_label.offset_bottom = 104.0
+	_gold_label.add_theme_color_override("font_color", Color(1.0, 0.85, 0.3))
 
 	_quest_label = _make_label(root, HORIZONTAL_ALIGNMENT_CENTER, 22)
 	_quest_label.anchor_left = 0.5
 	_quest_label.anchor_right = 0.5
-	_quest_label.offset_left = -420.0
-	_quest_label.offset_right = 420.0
-	_quest_label.offset_top = 140.0
-	_quest_label.offset_bottom = 176.0
+	_quest_label.offset_left = -460.0
+	_quest_label.offset_right = 460.0
+	_quest_label.offset_top = 166.0
+	_quest_label.offset_bottom = 200.0
 
 	_toast_label = _make_label(root, HORIZONTAL_ALIGNMENT_CENTER, 26)
 	_toast_label.anchor_left = 0.5
 	_toast_label.anchor_right = 0.5
-	_toast_label.offset_left = -500.0
-	_toast_label.offset_right = 500.0
-	_toast_label.offset_top = 188.0
-	_toast_label.offset_bottom = 232.0
+	_toast_label.offset_left = -520.0
+	_toast_label.offset_right = 520.0
+	_toast_label.offset_top = 210.0
+	_toast_label.offset_bottom = 254.0
 	_toast_label.visible = false
 
-	var hint := _make_label(root, HORIZONTAL_ALIGNMENT_CENTER, 18)
+	var hint := _make_label(root, HORIZONTAL_ALIGNMENT_CENTER, 17)
 	hint.anchor_top = 1.0
 	hint.anchor_bottom = 1.0
 	hint.anchor_right = 1.0
 	hint.offset_top = -38.0
 	hint.offset_bottom = -12.0
 	hint.add_theme_color_override("font_color", Color(0.8, 0.85, 1.0, 0.85))
-	hint.text = "WASD pohyb   •   mezerník / klik = útok   •   1-5 zbraně   •   E sebrat / promluvit / otevřít bednu"
+	hint.text = "WASD pohyb   •   mezerník/klik útok   •   1-5 zbraně   •   E interakce / otevřít bednu   •   Tab inventář"
 
 	_prompt_label = _make_label(root, HORIZONTAL_ALIGNMENT_CENTER, 24)
 	_prompt_label.anchor_top = 1.0

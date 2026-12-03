@@ -1,9 +1,9 @@
 class_name CaseUI
 extends CanvasLayer
 ## Ruleta na otevírání beden ve stylu Counter-Strike.
-## Zavolej open(pool, winner); po dojetí vyšle signál finished(weapon_id).
+## open(items, winner); po dojetí vyšle finished(winner).
 
-signal finished(weapon_id: String)
+signal finished(winner: Dictionary)
 
 const ITEM_W := 132.0
 const STEP := 138.0
@@ -11,11 +11,11 @@ const ITEM_COUNT := 60
 const WINNER_INDEX := 56
 const CLIP_W := 780.0
 const SPIN_TIME := 3.2
-const RESULT_TIME := 1.2
+const RESULT_TIME := 1.3
 
 var _strip: Control
 var _result_label: Label
-var _winner: String = "pistol"
+var _winner: Dictionary = {}
 
 var _phase: int = 0
 var _anim_t: float = 0.0
@@ -81,16 +81,19 @@ func _build() -> void:
 	_result_label = Label.new()
 	_result_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_result_label.anchor_right = 1.0
-	_result_label.offset_top = 250.0
-	_result_label.offset_bottom = 300.0
+	_result_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_result_label.offset_left = 20.0
+	_result_label.offset_right = -20.0
+	_result_label.offset_top = 246.0
+	_result_label.offset_bottom = 320.0
 	_result_label.add_theme_font_size_override("font_size", 24)
 	panel.add_child(_result_label)
 
 
-func open(pool: Array, winner: String) -> void:
+func open(items: Array, winner: Dictionary) -> void:
 	_winner = winner
 	_result_label.text = "točí se..."
-	_result_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.7))
+	_result_label.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0))
 
 	for c in _strip.get_children():
 		c.queue_free()
@@ -98,8 +101,8 @@ func open(pool: Array, winner: String) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
 	for i in range(ITEM_COUNT):
-		var id: String = winner if i == WINNER_INDEX else String(pool[rng.randi_range(0, pool.size() - 1)])
-		_strip.add_child(_make_item(id, i))
+		var item: Dictionary = winner if i == WINNER_INDEX else items[rng.randi_range(0, items.size() - 1)]
+		_strip.add_child(_make_item(item, i))
 
 	_to_x = CLIP_W * 0.5 - (float(WINNER_INDEX) * STEP + ITEM_W * 0.5)
 	_from_x = 200.0
@@ -118,8 +121,8 @@ func _process(delta: float) -> void:
 		if k >= 1.0:
 			_phase = 2
 			_timer = RESULT_TIME
-			_result_label.text = "VYHRÁL JSI:  " + WeaponDB.name_of(_winner)
-			_result_label.add_theme_color_override("font_color", WeaponDB.color_of(_winner))
+			_result_label.text = "VYHRÁL JSI:  " + String(_winner.get("name", "?"))
+			_result_label.add_theme_color_override("font_color", _winner.get("color", Color.WHITE))
 	elif _phase == 2:
 		_timer -= delta
 		if _timer <= 0.0:
@@ -128,12 +131,12 @@ func _process(delta: float) -> void:
 			finished.emit(_winner)
 
 
-func _make_item(id: String, index: int) -> Control:
+func _make_item(item: Dictionary, index: int) -> Control:
 	var box := Control.new()
 	box.position = Vector2(float(index) * STEP, 0)
 	box.size = Vector2(ITEM_W, 170)
 
-	var col: Color = WeaponDB.color_of(id)
+	var col: Color = item.get("color", Color.WHITE)
 	var bg := ColorRect.new()
 	bg.color = Color(col.r * 0.22, col.g * 0.22, col.b * 0.22, 1.0)
 	bg.size = Vector2(ITEM_W, 170)
@@ -145,7 +148,7 @@ func _make_item(id: String, index: int) -> Control:
 	box.add_child(border)
 
 	var lbl := Label.new()
-	lbl.text = WeaponDB.name_of(id)
+	lbl.text = String(item.get("name", "?"))
 	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
